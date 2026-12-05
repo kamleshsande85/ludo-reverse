@@ -84,7 +84,8 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 'legal_forward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
                 'legal_backward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
                 'rolls': {**{color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS}, **room.last_rolls},
-                'events': [x for x in room.events if not x.startswith('@roll:')][::-1]}
+                'events': [x for x in room.events if not x.startswith('@roll:')][::-1],
+                'event_times': [(room.event_times[i] if i < len(room.event_times) else None) for i,x in enumerate(room.events) if not x.startswith('@roll:')][::-1]}
 
     async def broadcast_state(self, event):
         await self.send_json({'type': 'state', 'state': await self.snapshot()})

@@ -71,7 +71,7 @@ def create_room(request):
     for _ in range(10):
         try:
             with transaction.atomic():
-                room = GameRoom.objects.create(code=new_code(), mode=mode, creator_key=key)
+                room = GameRoom.objects.create(code=new_code(), mode=mode, creator_key=key, events=[f'{name} created room'])
                 RoomPlayer.objects.create(room=room, name=name, color=COLORS[0], key=key, user=authenticated_user(request))
             return Response({'code': room.code, 'player_key': key}, status=201)
         except IntegrityError:
@@ -98,4 +98,6 @@ def join_room(request, code):
             return Response({'detail': 'Room is full'}, status=409)
         key = secrets.token_urlsafe(32)
         RoomPlayer.objects.create(room=room, name=name, color=available, key=key, user=authenticated_user(request))
+        room.events.append(f'{name} joined room')
+        room.save(update_fields=['events'])
     return Response({'code': room.code, 'player_key': key}, status=201)

@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 def initial_pieces():
@@ -17,10 +18,25 @@ class GameRoom(models.Model):
     pieces = models.JSONField(default=initial_pieces)
     winner = models.CharField(max_length=8, blank=True)
     events = models.JSONField(default=list)
+    event_times = models.JSONField(default=list)
     last_rolls = models.JSONField(default=dict)
     powers = models.JSONField(default=dict)
     afk = models.JSONField(default=dict)
     creator_key = models.CharField(max_length=64)
+
+    def save(self, *args, **kwargs):
+        fields = kwargs.get('update_fields')
+        if fields is None or 'events' in fields:
+            times = list(self.event_times or [])
+            # Legacy history has no reliable timestamp; do not fabricate it.
+            if self.pk and len(times) < len(self.events):
+                old = type(self).objects.filter(pk=self.pk).values_list('events', flat=True).first() or []
+                times.extend([None] * max(0, min(len(old),len(self.events)) - len(times)))
+            times.extend([timezone.now().isoformat()] * max(0, len(self.events)-len(times)))
+            self.event_times = times[:len(self.events)]
+            if fields is not None:
+                kwargs['update_fields'] = set(fields) | {'event_times'}
+        super().save(*args, **kwargs)
 
 
 class RoomPlayer(models.Model):
