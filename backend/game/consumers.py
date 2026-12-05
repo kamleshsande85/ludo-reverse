@@ -1,3 +1,5 @@
+import asyncio
+import time
 import json
 import secrets
 from urllib.parse import parse_qs
@@ -7,6 +9,7 @@ from django.db import transaction
 from .models import GameRoom, RoomPlayer
 from .engine import COLORS, legal_moves, apply_move, star_bonus
 from . import powers as pw
+from . import afk
 
 
 class GameConsumer(AsyncJsonWebsocketConsumer):
@@ -20,11 +23,46 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
         self.group = f'ludo_{self.code}'
         await self.channel_layer.group_add(self.group, self.channel_name)
         await self.accept()
+        self.clock_task = asyncio.create_task(self.clock_loop())
         await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
 
     async def disconnect(self, code):
+        if hasattr(self, 'clock_task'):
+            self.clock_task.cancel()
         if hasattr(self, 'group'):
             await self.channel_layer.group_discard(self.group, self.channel_name)
+
+    async def clock_loop(self):
+        while True:
+            await asyncio.sleep(1)
+            if await self.tick():
+                await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
+
+    @database_sync_to_async
+    def tick(self):
+        with transaction.atomic():
+            room = GameRoom.objects.select_for_update().get(code=self.code)
+            return self.expire_room(room)
+
+    def expire_room(self, room):
+        if room.mode != 'madness' or not room.started or room.winner:
+            return False
+        now = time.time()
+        if not room.afk:
+            room.afk = afk.fresh(now)
+            room.save(update_fields=['afk'])
+            return True
+        if not room.afk['deadline'] or now < room.afk['deadline']:
+            return False
+        colors = list(room.players.order_by('id').values_list('color',flat=True))
+        ps = room.powers or pw.fresh()
+        room.turn, events = afk.expire(room.afk, ps, room.pieces, colors, room.turn, now, secrets.randbelow(6)+1)
+        room.powers = ps
+        room.dice = None
+        room.direction = 'forward'
+        room.events.extend(events)
+        room.save(update_fields=['afk','powers','pieces','turn','dice','direction','events'])
+        return True
 
     @database_sync_to_async
     def is_player(self):
@@ -34,7 +72,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     def snapshot(self):
         room = GameRoom.objects.get(code=self.code)
         power_state = room.powers or pw.fresh()
-        return {'powers': power_state, 'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
+        return {'afk': room.afk or afk.fresh(), 'server_now': time.time(), 'powers': power_state, 'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
                 'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'is_host': secrets.compare_digest(room.creator_key, self.player_key), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
                 'legal_forward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
@@ -118,7 +156,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def mutate(self, data):
         kind = data.get('type')
-        if kind not in ('ready', 'start', 'roll', 'move', 'chat', 'power', 'media_activity'):
+        if kind not in ('ready', 'start', 'roll', 'move', 'chat', 'power', 'media_activity', 'resume'):
             raise ValueError('Unsupported action')
         with transaction.atomic():
             room = GameRoom.objects.select_for_update().get(code=self.code)
@@ -158,10 +196,28 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.events.append('Match started')
                 room.last_rolls = {}
                 room.powers = pw.fresh()
-                room.save(update_fields=['started', 'turn', 'events', 'last_rolls', 'powers'])
+                room.afk = afk.fresh(time.time()) if room.mode == 'madness' else afk.fresh()
+                room.save(update_fields=['started', 'turn', 'events', 'last_rolls', 'powers', 'afk'])
                 return
             if not room.started or room.winner:
                 raise ValueError('Match is not active')
+            if room.mode == 'madness':
+                if self.expire_room(room):
+                    return
+                if kind == 'resume':
+                    if player.color in room.afk['inactive']:
+                        room.afk['inactive'].remove(player.color)
+                        room.afk['misses'][player.color] = 0
+                        if not room.afk['deadline']:
+                            room.turn = active.index(player.color)
+                            room.afk['deadline'] = time.time() + afk.TURN_SECONDS
+                        room.events.append(f'{player.name} resumed gameplay')
+                        room.save(update_fields=['afk','turn','events'])
+                    return
+                if player.color in room.afk['inactive']:
+                    raise ValueError('Resume before playing')
+            elif kind == 'resume':
+                return
             turn_player = players[room.turn]
             if not secrets.compare_digest(turn_player.key, player.key):
                 raise ValueError('Not your turn')
@@ -187,11 +243,13 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 if not possible:
                     room.events.append(f'{player.name} has no legal move')
                     if room.dice != 6:
-                        room.turn = pw.advance(power_state, active, room.turn)
+                        room.turn = afk.next_turn(room.afk, power_state, active, room.turn) if room.mode == 'madness' else pw.advance(power_state, active, room.turn)
                     room.dice = None
+                if room.mode == 'madness' and room.dice is None:
+                    room.afk['misses'][player.color] = 0
+                    room.afk['deadline'] = time.time() + afk.TURN_SECONDS
                 room.powers = power_state
-                room.events = room.events
-                room.save(update_fields=['dice', 'direction', 'events', 'turn', 'last_rolls', 'powers'])
+                room.save(update_fields=['afk','dice', 'direction', 'events', 'turn', 'last_rolls', 'powers'])
                 return
             if room.dice is None:
                 raise ValueError('Roll the dice first')
@@ -227,7 +285,9 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.winner = player.color
                 room.events.append(f'{player.name} wins!')
             elif rolled != 6 and not captured and not bonus:
-                room.turn = pw.advance(power_state, active, room.turn)
+                room.turn = afk.next_turn(room.afk, power_state, active, room.turn) if room.mode == 'madness' else pw.advance(power_state, active, room.turn)
+            if room.mode == 'madness':
+                room.afk['misses'][player.color] = 0
+                room.afk['deadline'] = 0 if finished else time.time() + afk.TURN_SECONDS
             room.powers = power_state
-            room.events = room.events
-            room.save(update_fields=['powers', 'pieces', 'direction', 'dice', 'events', 'winner', 'turn'])
+            room.save(update_fields=['afk','powers', 'pieces', 'direction', 'dice', 'events', 'winner', 'turn'])

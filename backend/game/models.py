@@ -19,6 +19,7 @@ class GameRoom(models.Model):
     events = models.JSONField(default=list)
     last_rolls = models.JSONField(default=dict)
     powers = models.JSONField(default=dict)
+    afk = models.JSONField(default=dict)
     creator_key = models.CharField(max_length=64)
 
 
