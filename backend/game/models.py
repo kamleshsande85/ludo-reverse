@@ -17,6 +17,7 @@ class GameRoom(models.Model):
     pieces = models.JSONField(default=initial_pieces)
     winner = models.CharField(max_length=8, blank=True)
     events = models.JSONField(default=list)
+    last_rolls = models.JSONField(default=dict)
     creator_key = models.CharField(max_length=64)
 
 

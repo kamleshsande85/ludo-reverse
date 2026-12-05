@@ -37,7 +37,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
                 'legal_forward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
                 'legal_backward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
-                'rolls': {color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS},
+                'rolls': {**{color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS}, **room.last_rolls},
                 'events': [x for x in room.events if not x.startswith('@roll:')][-8:][::-1]}
 
     async def broadcast_state(self, event):
@@ -50,12 +50,17 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             await self.relay_voice(content)
             return
         try:
-            await self.mutate(content)
+            result = await self.mutate(content)
         except (ValueError, GameRoom.DoesNotExist) as exc:
             await self.send_json({'type': 'error', 'message': str(exc)})
             return
+        if isinstance(result, dict):
+            await self.channel_layer.group_send(self.group, {'type': 'chat_preview', **result})
         await self.send_json({'type': 'ack', 'action': content.get('type')})
         await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
+
+    async def chat_preview(self, event):
+        await self.send_json({'type': 'chat_preview', 'color': event['color'], 'message': event['message'], 'id': event['id']})
 
     @database_sync_to_async
     def voice_identity(self):
@@ -112,7 +117,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                     raise ValueError('Message must be 1-160 characters')
                 room.events = (room.events + [f'{player.name}: {message.strip()}'])[-30:]
                 room.save(update_fields=['events'])
-                return
+                return {'color': player.color, 'message': message.strip(), 'id': secrets.token_hex(8)}
             if kind == 'ready':
                 if room.started:
                     raise ValueError('Match has already started')
@@ -127,7 +132,8 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.started = True
                 room.turn = 0
                 room.events = ['Match started']
-                room.save(update_fields=['started', 'turn', 'events'])
+                room.last_rolls = {}
+                room.save(update_fields=['started', 'turn', 'events', 'last_rolls'])
                 return
             if not room.started or room.winner:
                 raise ValueError('Match is not active')
@@ -141,7 +147,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.dice = secrets.randbelow(6) + 1
                 room.direction = 'forward'
                 room.events.append(f'{player.name} rolled {room.dice}')
-                room.events.append(f'@roll:{player.color}:{room.dice}')
+                room.last_rolls = {**room.last_rolls, player.color: room.dice}
                 # A player may choose a reverse move even if forward has no legal moves.
                 directions = ('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)
                 possible = any(legal_moves(room.pieces, player.color, room.dice, d) for d in directions)
@@ -151,7 +157,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                         room.turn = (room.turn + 1) % len(players)
                     room.dice = None
                 room.events = room.events[-30:]
-                room.save(update_fields=['dice', 'direction', 'events', 'turn'])
+                room.save(update_fields=['dice', 'direction', 'events', 'turn', 'last_rolls'])
                 return
             if room.dice is None:
                 raise ValueError('Roll the dice first')
