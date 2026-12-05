@@ -58,3 +58,14 @@ export function applyMove(state,color,index,roll,direction='forward'){
   }
   return {pieces,captured,finished:pieces[color].every(p=>p===57)};
 }
+
+// Pass-and-play uses only the selected seats. Two players sit opposite.
+export function localPlayers(rawNames, count){
+  if(![2,3,4].includes(count))throw new Error('Choose 2–4 players');
+  const names=rawNames.slice(0,count).map(n=>String(n).trim());
+  if(names.length!==count||names.some(n=>!n||n.length>24))throw new Error('Enter a name (1–24 characters) for every player');
+  if(new Set(names.map(n=>n.toLowerCase())).size!==count)throw new Error('Use a different name for each player');
+  const colors=count===2?['red','yellow']:COLORS.slice(0,count);
+  return names.map((name,i)=>({id:i,color:colors[i],name,ready:true}));
+}
+export function nextLocalTurn(turn, count){return (turn+1)%count;}

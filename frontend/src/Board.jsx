@@ -18,10 +18,10 @@ export default function Board({pieces,players=[],activeColor='red',legal=[],onTo
       const r=Math.floor(n/15),c=n%15,k=key(r,c),q=quadrant(r,c),trackIndex=trackSquares.get(k),lane=laneSquares.get(k),yard=yardSquares.get(k);
       const start=trackIndex!==undefined&&Object.values(START).includes(trackIndex);
       const squareColor=start?Object.keys(START).find(color=>START[color]===trackIndex):lane;
-      const tokens=occupied.get(k)||[];
-      return <div key={k} role="gridcell" className={['cell',q?'yard-'+q:'',trackIndex!==undefined?'track':'',lane?'lane-'+lane:'',start?'start-'+squareColor:'',r>=6&&r<=8&&c>=6&&c<=8?'center':''].join(' ')}>
-        {yard&&<span className="yard-slot" style={{'--token':PALETTE[yard]}}/>}
-        {trackIndex!==undefined&&SAFE.has(trackIndex)&&<span className="safe-star">★</span>}
+      const tokens=occupied.get(k)||[];const seated=q&&players.find(p=>p.color===q);const yardCenter=q&&((r===2||r===11)&&(c===2||c===11));
+      return <div key={k} role="gridcell" className={['cell',q?'yard-'+q:'' ,q&&players.length&&!seated?'empty-yard':'',q&&q===activeColor?'active-yard':'',trackIndex!==undefined?'track':'',lane?'lane-'+lane:'',start?'start-'+squareColor:'',r>=6&&r<=8&&c>=6&&c<=8?'center':''].join(' ')}>
+        {yardCenter&&seated&&<span className="yard-name">{seated.name}</span>}{yard&&<span className="yard-slot" style={{'--token':PALETTE[yard]}}/>}
+        {start&&<span className="start-arrow">➜</span>}{!start&&trackIndex!==undefined&&SAFE.has(trackIndex)&&<span className="safe-star">★</span>}
         {r===7&&c===7&&<span className="center-logo">↶</span>}
         {!!tokens.length&&<span className="token-stack">{tokens.map(({color,index,legal})=><button key={`${color}-${index}`} className={`token ${legal?'selectable':''}`} style={{'--token':PALETTE[color]}} disabled={!legal} onClick={()=>onToken(color,index)} aria-label={`${color} token ${index+1}`} title={`${color} token ${index+1}`}>{index+1}</button>)}</span>}
       </div>
