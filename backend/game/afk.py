@@ -1,6 +1,7 @@
 """Server-authoritative Madness deadlines, progressive penalties and resume lock."""
 from . import powers as pw
-TURN_SECONDS = 10
+TURN_SECONDS = 15
+MISS_LIMIT = 5
 RESUME_SKIPS = 3
 
 def fresh(now=0):
@@ -8,7 +9,7 @@ def fresh(now=0):
 
 def duration(state, color):
     n = state['misses'].get(color, 0)
-    return (10, 7, 4, 0)[min(3, n)]
+    return max(0, TURN_SECONDS - 3 * n)
 
 def schedule(state, colors, turn, now):
     if all(c in state['inactive'] for c in colors):
@@ -63,7 +64,7 @@ def expire(state, powers, pieces, colors, turn, now, roll):
     n = state['misses'].get(color, 0) + 1
     state['misses'][color] = n
     running = [(pos, -i) for i,pos in enumerate(pieces[color]) if 0 <= pos < 57]
-    events = [f'{color} timed out ({n}/3)']
+    events = [f'{color} timed out ({n}/{MISS_LIMIT})']
     if running:
         pos, neg = max(running)
         i = -neg
@@ -71,7 +72,7 @@ def expire(state, powers, pieces, colors, turn, now, roll):
         events.append(f'{color} token {i+1} penalty roll {roll}: {pos} → {pieces[color][i]}')
     else:
         events.append(f'{color}: no running token to penalize')
-    if n >= 3 and color not in state['inactive']:
+    if n >= MISS_LIMIT and color not in state['inactive']:
         state['inactive'].append(color)
         state.setdefault('wait', {})[color] = RESUME_SKIPS
         events.append(f'{color} inactive; must skip 3 turns before resume')
