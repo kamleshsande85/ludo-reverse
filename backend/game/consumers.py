@@ -124,7 +124,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
         if kind in ('join', 'leave'):
             target, payload = None, None
         if kind in ('offer', 'answer'):
-            if not isinstance(payload, dict) or payload.get('type') != kind or not isinstance(payload.get('sdp'), str) or len(payload['sdp']) > 20000:
+            if not isinstance(payload, dict) or payload.get('type') != kind or not isinstance(payload.get('sdp'), str) or len(payload['sdp']) > 65536:
                 return
             # Allow audio and optional video, not arbitrary data channels.
             if any(line.startswith('m=') and not line.startswith(('m=audio ', 'm=video ')) for line in payload['sdp'].splitlines()):
