@@ -6,6 +6,7 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 from .models import GameRoom, RoomPlayer
 from .engine import COLORS, legal_moves, apply_move, star_bonus
+from . import powers as pw
 
 
 class GameConsumer(AsyncJsonWebsocketConsumer):
@@ -32,11 +33,12 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def snapshot(self):
         room = GameRoom.objects.get(code=self.code)
-        return {'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
+        power_state = room.powers or pw.fresh()
+        return {'powers': power_state, 'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
                 'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'is_host': secrets.compare_digest(room.creator_key, self.player_key), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
-                'legal_forward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
-                'legal_backward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
+                'legal_forward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
+                'legal_backward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
                 'rolls': {**{color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS}, **room.last_rolls},
                 'events': [x for x in room.events if not x.startswith('@roll:')][-8:][::-1]}
 
@@ -105,12 +107,14 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def mutate(self, data):
         kind = data.get('type')
-        if kind not in ('ready', 'start', 'roll', 'move', 'chat'):
+        if kind not in ('ready', 'start', 'roll', 'move', 'chat', 'power'):
             raise ValueError('Unsupported action')
         with transaction.atomic():
             room = GameRoom.objects.select_for_update().get(code=self.code)
             player = RoomPlayer.objects.select_for_update().get(room=room, key=self.player_key)
             players = list(room.players.order_by('id'))
+            power_state = room.powers or pw.fresh()
+            active = [p.color for p in players]
             if kind == 'chat':
                 message = data.get('message')
                 if not isinstance(message, str) or not 1 <= len(message.strip()) <= 160:
@@ -133,13 +137,22 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.turn = 0
                 room.events = ['Match started']
                 room.last_rolls = {}
-                room.save(update_fields=['started', 'turn', 'events', 'last_rolls'])
+                room.powers = pw.fresh()
+                room.save(update_fields=['started', 'turn', 'events', 'last_rolls', 'powers'])
                 return
             if not room.started or room.winner:
                 raise ValueError('Match is not active')
             turn_player = players[room.turn]
             if not secrets.compare_digest(turn_player.key, player.key):
                 raise ValueError('Not your turn')
+            if kind == 'power':
+                if room.mode != 'madness':
+                    raise ValueError('Powers are only available in Madness mode')
+                room.dice = pw.activate(power_state, room.pieces, player.color, data.get('power'), data.get('token'), data.get('target'), data.get('target_index'), room.dice, active, secrets.choice)
+                room.powers = power_state
+                room.events = (room.events + [f"{player.name} used {data.get('power')}"])[-30:]
+                room.save(update_fields=['dice','pieces','powers','events'])
+                return
             if kind == 'roll':
                 if room.dice is not None:
                     raise ValueError('Finish the current move first')
@@ -150,12 +163,13 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.last_rolls = {**room.last_rolls, player.color: room.dice}
                 # A player may choose a reverse move even if forward has no legal moves.
                 directions = ('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)
-                possible = any(legal_moves(room.pieces, player.color, room.dice, d) for d in directions)
+                possible = any(pw.legal(power_state, room.pieces, player.color, room.dice, d) for d in directions)
                 if not possible:
                     room.events.append(f'{player.name} has no legal move')
                     if room.dice != 6:
-                        room.turn = (room.turn + 1) % len(players)
+                        room.turn = pw.advance(power_state, active, room.turn)
                     room.dice = None
+                room.powers = power_state
                 room.events = room.events[-30:]
                 room.save(update_fields=['dice', 'direction', 'events', 'turn', 'last_rolls'])
                 return
@@ -165,7 +179,12 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             direction = data.get('direction')
             if direction not in (('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)):
                 raise ValueError('Direction unavailable in this mode')
-            new_pieces, captured, finished = apply_move(room.pieces, player.color, token, room.dice, direction)
+            new_pieces, captured, finished = pw.move(power_state, room.pieces, player.color, token, room.dice, direction)
+            if room.mode == 'madness' and (captured or new_pieces[player.color][token] == 57):
+                reward = pw.award(power_state, player.color, secrets.choice)
+                if reward:
+                    room.events.append(f'{player.name} earned {reward}!')
+            power_state['used'] = False
             bonus = star_bonus(player.color, new_pieces[player.color][token], room.mode)
             if bonus:
                 room.events.append(f'{player.name} activated ★{bonus}: +{bonus} steps')
@@ -180,6 +199,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.winner = player.color
                 room.events.append(f'{player.name} wins!')
             elif rolled != 6 and not captured and not bonus:
-                room.turn = (room.turn + 1) % len(players)
+                room.turn = pw.advance(power_state, active, room.turn)
+            room.powers = power_state
             room.events = room.events[-30:]
-            room.save(update_fields=['pieces', 'direction', 'dice', 'events', 'winner', 'turn'])
+            room.save(update_fields=['powers', 'pieces', 'direction', 'dice', 'events', 'winner', 'turn'])
