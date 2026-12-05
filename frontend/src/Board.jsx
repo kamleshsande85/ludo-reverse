@@ -1,0 +1,30 @@
+import React from 'react';
+import {COLORS,HOME_LANES,PALETTE,SAFE,START,TRACK,YARDS,tokenCell} from './game';
+const key=(r,c)=>`${r}-${c}`;
+const trackSquares=new Map(TRACK.map(([r,c],i)=>[key(r,c),i]));
+const laneSquares=new Map(Object.entries(HOME_LANES).flatMap(([color,cells])=>cells.map(([r,c])=>[key(r,c),color])));
+const yardSquares=new Map(Object.entries(YARDS).flatMap(([color,cells])=>cells.map(([r,c])=>[key(r,c),color])));
+const quadrant=(r,c)=>r<6&&c<6?'red':r<6&&c>8?'green':r>8&&c>8?'yellow':r>8&&c<6?'blue':null;
+export default function Board({pieces,players=[],activeColor='red',legal=[],onToken=()=>{}}){
+  const occupied=new Map();
+  for(const color of COLORS) for(let i=0;i<4;i++){
+    const pos=pieces[color][i];
+    const [r,c]=tokenCell(color,pos,i);
+    const k=key(r,c);if(!occupied.has(k))occupied.set(k,[]);
+    occupied.get(k).push({color,index:i,legal:color===activeColor&&legal.includes(i)});
+  }
+  return <div className="board" role="grid" aria-label="Ludo game board">
+    {Array.from({length:225},(_,n)=>{
+      const r=Math.floor(n/15),c=n%15,k=key(r,c),q=quadrant(r,c),trackIndex=trackSquares.get(k),lane=laneSquares.get(k),yard=yardSquares.get(k);
+      const start=trackIndex!==undefined&&Object.values(START).includes(trackIndex);
+      const squareColor=start?Object.keys(START).find(color=>START[color]===trackIndex):lane;
+      const tokens=occupied.get(k)||[];
+      return <div key={k} role="gridcell" className={['cell',q?'yard-'+q:'',trackIndex!==undefined?'track':'',lane?'lane-'+lane:'',start?'start-'+squareColor:'',r>=6&&r<=8&&c>=6&&c<=8?'center':''].join(' ')}>
+        {yard&&<span className="yard-slot" style={{'--token':PALETTE[yard]}}/>}
+        {trackIndex!==undefined&&SAFE.has(trackIndex)&&<span className="safe-star">★</span>}
+        {r===7&&c===7&&<span className="center-logo">↶</span>}
+        {!!tokens.length&&<span className="token-stack">{tokens.map(({color,index,legal})=><button key={`${color}-${index}`} className={`token ${legal?'selectable':''}`} style={{'--token':PALETTE[color]}} onClick={()=>onToken(color,index)} aria-label={`${color} token ${index+1}`} title={`${color} token ${index+1}`}>{index+1}</button>)}</span>}
+      </div>
+    })}
+  </div>;
+}

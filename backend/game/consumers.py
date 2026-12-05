@@ -1,0 +1,119 @@
+import json
+import secrets
+from urllib.parse import parse_qs
+from channels.db import database_sync_to_async
+from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.db import transaction
+from .models import GameRoom, RoomPlayer
+from .engine import COLORS, legal_moves, apply_move
+
+
+class GameConsumer(AsyncJsonWebsocketConsumer):
+    async def connect(self):
+        self.code = self.scope['url_route']['kwargs']['code']
+        query = parse_qs(self.scope['query_string'].decode('utf-8'))
+        self.player_key = (query.get('key') or [''])[0]
+        if not self.player_key or not await self.is_player():
+            await self.close(code=4403)
+            return
+        self.group = f'ludo_{self.code}'
+        await self.channel_layer.group_add(self.group, self.channel_name)
+        await self.accept()
+        await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
+
+    async def disconnect(self, code):
+        if hasattr(self, 'group'):
+            await self.channel_layer.group_discard(self.group, self.channel_name)
+
+    @database_sync_to_async
+    def is_player(self):
+        return RoomPlayer.objects.filter(room__code=self.code, key=self.player_key).exists()
+
+    @database_sync_to_async
+    def snapshot(self):
+        room = GameRoom.objects.get(code=self.code)
+        return {'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
+                'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
+                'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
+                'events': room.events[-8:][::-1]}
+
+    async def broadcast_state(self, event):
+        await self.send_json({'type': 'state', 'state': await self.snapshot()})
+
+    async def receive_json(self, content, **kwargs):
+        if not isinstance(content, dict):
+            return
+        try:
+            await self.mutate(content)
+        except (ValueError, GameRoom.DoesNotExist) as exc:
+            await self.send_json({'type': 'error', 'message': str(exc)})
+            return
+        await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
+
+    @database_sync_to_async
+    def mutate(self, data):
+        kind = data.get('type')
+        if kind not in ('ready', 'start', 'roll', 'move'):
+            raise ValueError('Unsupported action')
+        with transaction.atomic():
+            room = GameRoom.objects.select_for_update().get(code=self.code)
+            player = RoomPlayer.objects.select_for_update().get(room=room, key=self.player_key)
+            players = list(room.players.order_by('id'))
+            if kind == 'ready':
+                if room.started:
+                    raise ValueError('Match has already started')
+                player.ready = bool(data.get('ready'))
+                player.save(update_fields=['ready'])
+                return
+            if kind == 'start':
+                if room.started or room.creator_key != player.key:
+                    raise ValueError('Only the room creator can start a match')
+                if len(players) < 2 or not all(p.ready for p in players):
+                    raise ValueError('At least two ready players required')
+                room.started = True
+                room.turn = 0
+                room.events = ['Match started']
+                room.save(update_fields=['started', 'turn', 'events'])
+                return
+            if not room.started or room.winner:
+                raise ValueError('Match is not active')
+            turn_player = players[room.turn]
+            if not secrets.compare_digest(turn_player.key, player.key):
+                raise ValueError('Not your turn')
+            if kind == 'roll':
+                if room.dice is not None:
+                    raise ValueError('Finish the current move first')
+                # Dice is generated securely on the server, never by the client.
+                room.dice = secrets.randbelow(6) + 1
+                room.direction = 'forward'
+                room.events.append(f'{player.name} rolled {room.dice}')
+                # A player may choose a reverse move even if forward has no legal moves.
+                directions = ('forward', 'backward') if room.mode == 'reverse' else ('forward',)
+                possible = any(legal_moves(room.pieces, player.color, room.dice, d) for d in directions)
+                if not possible:
+                    room.events.append(f'{player.name} has no legal move')
+                    if room.dice != 6:
+                        room.turn = (room.turn + 1) % len(players)
+                    room.dice = None
+                room.events = room.events[-30:]
+                room.save(update_fields=['dice', 'direction', 'events', 'turn'])
+                return
+            if room.dice is None:
+                raise ValueError('Roll the dice first')
+            token = data.get('token')
+            direction = data.get('direction')
+            if direction not in (('forward', 'backward') if room.mode == 'reverse' else ('forward',)):
+                raise ValueError('Direction unavailable in this mode')
+            new_pieces, captured, finished = apply_move(room.pieces, player.color, token, room.dice, direction)
+            rolled = room.dice
+            room.pieces = new_pieces
+            room.direction = direction
+            room.dice = None
+            room.events.append(f'{player.name} moved {direction}' + (' and captured a token' if captured else ''))
+            if finished:
+                room.winner = player.color
+                room.events.append(f'{player.name} wins!')
+            elif rolled != 6 and not captured:
+                room.turn = (room.turn + 1) % len(players)
+            room.events = room.events[-30:]
+            room.save(update_fields=['pieces', 'direction', 'dice', 'events', 'winner', 'turn'])

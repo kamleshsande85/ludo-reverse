@@ -1,0 +1,20 @@
+# Local secrets
+.env
+.env.*
+!.env.example
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+db.sqlite3
+*.sqlite3
+.pytest_cache/
+# Node
+node_modules/
+dist/
+coverage/
+# IDE
+.vscode/
+.idea/
+.DS_Store
