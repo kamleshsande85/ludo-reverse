@@ -84,6 +84,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 'legal_forward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
                 'legal_backward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
                 'rolls': {**{color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS}, **room.last_rolls},
+                'roll_versions': {color: next((i+1 for i in range(len(room.events)-1,-1,-1) if room.events[i].startswith(f'@roll:{color}:')), 0) for color in COLORS},
                 'events': [x for x in room.events if not x.startswith('@roll:')][::-1],
                 'event_times': [(room.event_times[i] if i < len(room.event_times) else None) for i,x in enumerate(room.events) if not x.startswith('@roll:')][::-1]}
 
@@ -247,6 +248,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 star = pw.begin_star_roll(power_state, player.color)
                 room.direction = 'forward'
                 room.events.append(f'{player.name} rolled {room.dice}')
+                room.events.append(f'@roll:{player.color}:{room.dice}')
                 room.last_rolls = {**room.last_rolls, player.color: room.dice}
                 if star:
                     room.events.append(f'{player.name} applied ★{star}: {room.dice} + {star} = {room.dice+star} movement')
