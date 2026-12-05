@@ -45,3 +45,9 @@ if not DEBUG:
     STATIC_ROOT = BASE_DIR / 'staticfiles'
     MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
     STATICFILES_DIRS = [BASE_DIR.parent / 'frontend' / 'dist' / 'assets'] if (BASE_DIR.parent / 'frontend' / 'dist' / 'assets').exists() else []
+
+# The current free-tier deployment runs exactly one Daphne process.
+# Avoid Redis blocking-read timeout disconnects in this topology. Set
+# CHANNEL_BACKEND=redis when moving to multiple workers/instances.
+if os.environ.get('RENDER_EXTERNAL_HOSTNAME') and os.environ.get('CHANNEL_BACKEND', 'memory') == 'memory':
+    CHANNEL_LAYERS = {'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}}

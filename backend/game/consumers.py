@@ -35,6 +35,8 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
         return {'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
                 'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'is_host': secrets.compare_digest(room.creator_key, self.player_key), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
+                'legal_forward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
+                'legal_backward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode == 'reverse' else [],
                 'events': room.events[-8:][::-1]}
 
     async def broadcast_state(self, event):
@@ -48,6 +50,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
         except (ValueError, GameRoom.DoesNotExist) as exc:
             await self.send_json({'type': 'error', 'message': str(exc)})
             return
+        await self.send_json({'type': 'ack', 'action': content.get('type')})
         await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
 
     @database_sync_to_async

@@ -7,8 +7,8 @@ const yardSquares=new Map(Object.entries(YARDS).flatMap(([color,cells])=>cells.m
 const quadrant=(r,c)=>r<6&&c<6?'red':r<6&&c>8?'green':r>8&&c>8?'yellow':r>8&&c<6?'blue':null;
 export default function Board({pieces,players=[],activeColor='red',legal=[],onToken=()=>{}}){
   const occupied=new Map();
-  for(const color of COLORS) for(let i=0;i<4;i++){
-    const pos=pieces[color][i];
+  for(const color of COLORS.filter(c=>!players.length||players.some(p=>p.color===c))) for(let i=0;i<4;i++){
+    const pos=pieces[color][i];if(pos===57)continue;
     const [r,c]=tokenCell(color,pos,i);
     const k=key(r,c);if(!occupied.has(k))occupied.set(k,[]);
     occupied.get(k).push({color,index:i,legal:color===activeColor&&legal.includes(i)});
@@ -23,7 +23,7 @@ export default function Board({pieces,players=[],activeColor='red',legal=[],onTo
         {yard&&<span className="yard-slot" style={{'--token':PALETTE[yard]}}/>}
         {trackIndex!==undefined&&SAFE.has(trackIndex)&&<span className="safe-star">★</span>}
         {r===7&&c===7&&<span className="center-logo">↶</span>}
-        {!!tokens.length&&<span className="token-stack">{tokens.map(({color,index,legal})=><button key={`${color}-${index}`} className={`token ${legal?'selectable':''}`} style={{'--token':PALETTE[color]}} onClick={()=>onToken(color,index)} aria-label={`${color} token ${index+1}`} title={`${color} token ${index+1}`}>{index+1}</button>)}</span>}
+        {!!tokens.length&&<span className="token-stack">{tokens.map(({color,index,legal})=><button key={`${color}-${index}`} className={`token ${legal?'selectable':''}`} style={{'--token':PALETTE[color]}} disabled={!legal} onClick={()=>onToken(color,index)} aria-label={`${color} token ${index+1}`} title={`${color} token ${index+1}`}>{index+1}</button>)}</span>}
       </div>
     })}
   </div>;
