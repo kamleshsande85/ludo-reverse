@@ -53,12 +53,19 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def mutate(self, data):
         kind = data.get('type')
-        if kind not in ('ready', 'start', 'roll', 'move'):
+        if kind not in ('ready', 'start', 'roll', 'move', 'chat'):
             raise ValueError('Unsupported action')
         with transaction.atomic():
             room = GameRoom.objects.select_for_update().get(code=self.code)
             player = RoomPlayer.objects.select_for_update().get(room=room, key=self.player_key)
             players = list(room.players.order_by('id'))
+            if kind == 'chat':
+                message = data.get('message')
+                if not isinstance(message, str) or not 1 <= len(message.strip()) <= 160:
+                    raise ValueError('Message must be 1-160 characters')
+                room.events = (room.events + [f'{player.name}: {message.strip()}'])[-30:]
+                room.save(update_fields=['events'])
+                return
             if kind == 'ready':
                 if room.started:
                     raise ValueError('Match has already started')
