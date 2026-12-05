@@ -17,6 +17,7 @@ def next_turn(state, powers, colors, turn):
 
 def expire(state, powers, pieces, colors, turn, now, roll):
     color = colors[turn]
+    pw.end_star_roll(powers, color)
     n = state['misses'].get(color, 0) + 1
     state['misses'][color] = n
     running = [(pos, -i) for i,pos in enumerate(pieces[color]) if 0 <= pos < 57]

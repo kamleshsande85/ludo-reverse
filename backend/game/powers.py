@@ -4,7 +4,7 @@ from .engine import COLORS, START, SAFE, can_move, apply_move
 POWER_NAMES = ('shield','super','freeze','swap','reroll','bomb','mystery','ghost')
 
 def fresh():
-    return {'inventory': {c: [] for c in COLORS}, 'guards': {}, 'freeze': [], 'super': {}, 'used': False}
+    return {'inventory': {c: [] for c in COLORS}, 'guards': {}, 'freeze': [], 'super': {}, 'used': False, 'star_pending': {}, 'star_active': {}}
 
 def award(state, color, choose):
     bag = state['inventory'][color]
@@ -30,16 +30,38 @@ def hit(state, pieces, color, index):
     pieces[color][index] = -1
     return True
 
+def queue_star(state, color, bonus):
+    state.setdefault('star_pending', {})[color] = bonus
+
+def begin_star_roll(state, color):
+    bonus = state.setdefault('star_pending', {}).pop(color, 0)
+    state.setdefault('star_active', {})[color] = bonus
+    return bonus
+
+def end_star_roll(state, color):
+    state.setdefault('star_active', {}).pop(color, None)
+
+def steps_for(state, color, index, dice):
+    return dice * (2 if state['super'].get(color) == index else 1) + state.get('star_active', {}).get(color, 0)
+
+def can_power_move(state, color, index, progress, dice, direction):
+    if type(dice) is not int or not 1 <= dice <= 6:
+        return False
+    if progress == -1:
+        return direction == 'forward' and dice == 6 and state['super'].get(color) != index
+    if not 0 <= progress < 57:
+        return False
+    steps = steps_for(state, color, index, dice)
+    return (direction == 'forward' and progress + steps <= 57 or
+            direction == 'backward' and progress < 52 and progress - steps >= 0)
+
 def move(state, pieces, color, index, dice, direction):
     if type(index) is not int or index not in range(4):
         raise ValueError('Invalid token')
     boosted = state['super'].get(color) == index
-    steps = dice * 2 if boosted else dice
+    steps = steps_for(state, color, index, dice)
     p = pieces[color][index]
-    if boosted:
-        if not (0 <= p < 57 and (direction == 'forward' and p + steps <= 57 or direction == 'backward' and p < 52 and p - steps >= 0)):
-            raise ValueError('Invalid boosted move')
-    elif not can_move(p, dice, direction):
+    if not can_power_move(state, color, index, p, dice, direction):
         raise ValueError('Illegal move')
     next_p = 0 if p == -1 else p + (steps if direction == 'forward' else -steps)
     updated = deepcopy(pieces)
@@ -56,15 +78,7 @@ def move(state, pieces, color, index, dice, direction):
     return updated, captured, all(p == 57 for p in updated[color])
 
 def legal(state, pieces, color, dice, direction):
-    result = []
-    for i, p in enumerate(pieces[color]):
-        if state['super'].get(color) == i:
-            steps = dice * 2
-            ok = 0 <= p < 57 and (direction == 'forward' and p + steps <= 57 or direction == 'backward' and p < 52 and p - steps >= 0)
-        else:
-            ok = can_move(p, dice, direction)
-        if ok: result.append(i)
-    return result
+    return [i for i,p in enumerate(pieces[color]) if can_power_move(state,color,i,p,dice,direction)]
 
 def activate(state, pieces, color, power, index, target, target_index, dice, active, choose):
     if state['used']:
@@ -86,6 +100,11 @@ def activate(state, pieces, color, power, index, target, target_index, dice, act
     elif power == 'reroll':
         if dice is None:
             raise ValueError('Roll first')
+        # A reroll replaces the face, not the earned one-use star bonus.
+        bonus = state.get('star_active', {}).get(color, 0)
+        if bonus:
+            queue_star(state, color, bonus)
+        end_star_roll(state, color)
         dice = None
     elif power == 'freeze':
         if target not in active or target == color or target in state['freeze']:
@@ -118,6 +137,7 @@ def activate(state, pieces, color, power, index, target, target_index, dice, act
 
 def advance(state, players, turn):
     state['used'] = False
+    end_star_roll(state, players[turn])
     state['super'].pop(players[turn], None)
     for _ in players:
         turn = (turn + 1) % len(players)

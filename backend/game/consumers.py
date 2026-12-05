@@ -234,9 +234,12 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                     raise ValueError('Finish the current move first')
                 # Dice is generated securely on the server, never by the client.
                 room.dice = secrets.randbelow(6) + 1
+                star = pw.begin_star_roll(power_state, player.color)
                 room.direction = 'forward'
                 room.events.append(f'{player.name} rolled {room.dice}')
                 room.last_rolls = {**room.last_rolls, player.color: room.dice}
+                if star:
+                    room.events.append(f'{player.name} applied ★{star}: {room.dice} + {star} = {room.dice+star} movement')
                 # A player may choose a reverse move even if forward has no legal moves.
                 directions = ('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)
                 possible = any(pw.legal(power_state, room.pieces, player.color, room.dice, d) for d in directions)
@@ -245,6 +248,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                     if room.dice != 6:
                         room.turn = afk.next_turn(room.afk, power_state, active, room.turn) if room.mode == 'madness' else pw.advance(power_state, active, room.turn)
                     room.dice = None
+                    pw.end_star_roll(power_state, player.color)
                 if room.mode == 'madness' and room.dice is None:
                     room.afk['misses'][player.color] = 0
                     room.afk['deadline'] = time.time() + afk.TURN_SECONDS
@@ -258,22 +262,23 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             if direction not in (('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)):
                 raise ValueError('Direction unavailable in this mode')
             previous = room.pieces
+            effective = pw.steps_for(power_state, player.color, token, room.dice) if type(token) is int else room.dice
             new_pieces, captured, finished = pw.move(power_state, room.pieces, player.color, token, room.dice, direction)
             if room.mode == 'madness' and (captured or new_pieces[player.color][token] == 57):
                 reward = pw.award(power_state, player.color, secrets.choice)
                 if reward:
                     room.events.append(f'{player.name} earned {reward}!')
             power_state['used'] = False
+            pw.end_star_roll(power_state, player.color)
             bonus = star_bonus(player.color, new_pieces[player.color][token], room.mode)
             if bonus:
-                room.events.append(f'{player.name} activated ★{bonus}: +{bonus} steps')
-                # Boost stays on outer track, never captures, and cannot chain.
-                new_pieces[player.color][token] = min(51, new_pieces[player.color][token] + bonus)
+                pw.queue_star(power_state, player.color, bonus)
+                room.events.append(f'{player.name} earned ★{bonus}: +{bonus} on next roll')
             rolled = room.dice
             room.pieces = new_pieces
             room.direction = direction
             room.dice = None
-            room.events.append(f'{player.name} token {token+1} moved {direction}: {previous[player.color][token]} → {new_pieces[player.color][token]} (dice {rolled})')
+            room.events.append(f'{player.name} token {token+1} moved {direction}: {previous[player.color][token]} → {new_pieces[player.color][token]} (dice {rolled}, movement {effective})')
             for other in active:
                 if other != player.color:
                     for i, pos in enumerate(previous[other]):
