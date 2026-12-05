@@ -1,14 +1,11 @@
-# Generated from the initial Ludo Reverse schema.
-import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
+import django.db.models.deletion
 import game.models
-
 
 class Migration(migrations.Migration):
     initial = True
     dependencies = [migrations.swappable_dependency(settings.AUTH_USER_MODEL)]
-
     operations = [
         migrations.CreateModel(
             name='GameRoom',
@@ -38,9 +35,6 @@ class Migration(migrations.Migration):
                 ('room', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='players', to='game.gameroom')),
                 ('user', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)),
             ],
-        ),
-        migrations.AddConstraint(
-            model_name='roomplayer',
-            constraint=models.UniqueConstraint(fields=('room', 'color'), name='unique_room_color'),
+            options={'constraints': [models.UniqueConstraint(fields=('room', 'color'), name='unique_room_color')]},
         ),
     ]

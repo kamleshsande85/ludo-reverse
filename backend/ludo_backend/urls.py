@@ -2,11 +2,15 @@ from django.contrib import admin
 from django.urls import include, path
 from django.http import HttpResponse, JsonResponse
 from django.conf import settings
-from django.db import connection
+from django.db import connection, DatabaseError
+from game.models import GameRoom, RoomPlayer
 
 def health(request):
-    with connection.cursor() as cursor:
-        cursor.execute('SELECT 1')
+    try:
+        GameRoom.objects.exists()
+        RoomPlayer.objects.exists()
+    except DatabaseError:
+        return JsonResponse({'status': 'database unavailable'}, status=503)
     return JsonResponse({'status': 'ok'})
 
 def home(request):
