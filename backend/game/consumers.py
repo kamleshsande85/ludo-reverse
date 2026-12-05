@@ -46,6 +46,9 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     async def receive_json(self, content, **kwargs):
         if not isinstance(content, dict):
             return
+        if content.get('type') == 'voice':
+            await self.relay_voice(content)
+            return
         try:
             await self.mutate(content)
         except (ValueError, GameRoom.DoesNotExist) as exc:
@@ -53,6 +56,46 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             return
         await self.send_json({'type': 'ack', 'action': content.get('type')})
         await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
+
+    @database_sync_to_async
+    def voice_identity(self):
+        return RoomPlayer.objects.filter(room__code=self.code, key=self.player_key).values_list('color', flat=True).first()
+
+    async def relay_voice(self, data):
+        kind = data.get('kind')
+        target = data.get('target')
+        payload = data.get('payload')
+        if kind not in ('join', 'leave', 'hello', 'offer', 'answer', 'ice'):
+            return
+        if kind in ('offer', 'answer', 'ice', 'hello') and target not in COLORS:
+            return
+        if kind in ('join', 'leave'):
+            target, payload = None, None
+        if kind in ('offer', 'answer'):
+            if not isinstance(payload, dict) or payload.get('type') != kind or not isinstance(payload.get('sdp'), str) or len(payload['sdp']) > 20000:
+                return
+            # Audio-only: reject video/application sections.
+            if any(line.startswith('m=') and not line.startswith('m=audio ') for line in payload['sdp'].splitlines()):
+                return
+        if kind == 'ice' and (not isinstance(payload, dict) or len(json.dumps(payload)) > 3000):
+            return
+        if kind == 'hello':
+            payload = None
+        color = await self.voice_identity()
+        if not color or target == color:
+            return
+        import time
+        now = time.monotonic()
+        self.voice_times = [t for t in getattr(self, 'voice_times', []) if now - t < 10]
+        if len(self.voice_times) >= 120:
+            return
+        self.voice_times.append(now)
+        await self.channel_layer.group_send(self.group, {'type': 'voice_signal', 'sender': color, 'target': target, 'kind': kind, 'payload': payload})
+
+    async def voice_signal(self, event):
+        color = await self.voice_identity()
+        if color and color != event['sender'] and (event['target'] is None or event['target'] == color):
+            await self.send_json({'type': 'voice', 'kind': event['kind'], 'from': event['sender'], 'payload': event['payload']})
 
     @database_sync_to_async
     def mutate(self, data):
