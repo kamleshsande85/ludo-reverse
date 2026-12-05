@@ -30,7 +30,7 @@ export function tokenCell(color, progress, tokenIndex=0){
 }
 export function canMove(progress, roll, direction='forward') {
   if(!Number.isInteger(roll)||roll<1||roll>6) return false;
-  if(progress === 57) return false;
+  if(!Number.isInteger(progress)||progress < -1||progress > 57||progress === 57) return false;
   if(direction==='forward') return progress===-1 ? roll===6 : progress+roll<=57;
   if(direction==='backward') return progress>=0 && progress<52 && progress-roll>=0;
   return false;

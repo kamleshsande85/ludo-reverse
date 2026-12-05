@@ -33,7 +33,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     def snapshot(self):
         room = GameRoom.objects.get(code=self.code)
         return {'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
-                'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
+                'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'is_host': secrets.compare_digest(room.creator_key, self.player_key), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
                 'events': room.events[-8:][::-1]}
 
