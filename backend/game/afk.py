@@ -1,18 +1,60 @@
-"""Server-authoritative Madness turn deadlines and inactive seats."""
+"""Server-authoritative Madness deadlines, progressive penalties and resume lock."""
 from . import powers as pw
-TURN_SECONDS = 30
+TURN_SECONDS = 10
+RESUME_SKIPS = 3
 
 def fresh(now=0):
-    return {'deadline': now + TURN_SECONDS if now else 0, 'misses': {}, 'inactive': []}
+    return {'deadline': now + TURN_SECONDS if now else 0, 'misses': {}, 'inactive': [], 'wait': {}, 'cooldown_at': 0}
 
-def next_turn(state, powers, colors, turn):
+def duration(state, color):
+    n = state['misses'].get(color, 0)
+    return (10, 7, 4, 0)[min(3, n)]
+
+def schedule(state, colors, turn, now):
+    if all(c in state['inactive'] for c in colors):
+        state['deadline'] = 0
+        waiting = any(state.setdefault('wait', {}).get(c, 0) for c in colors)
+        state['cooldown_at'] = now + TURN_SECONDS if waiting else 0
+    else:
+        state['cooldown_at'] = 0
+        state['deadline'] = now + duration(state, colors[turn])
+
+def skip_inactive(state, color, events):
+    wait = state.setdefault('wait', {})
+    if wait.get(color, 0) > 0:
+        wait[color] -= 1
+        events.append(f'{color} skipped inactive turn; {wait[color]} remaining before resume')
+        if not wait[color]:
+            events.append(f'{color} can now resume')
+
+def cooldown_tick(state, colors, now, events):
+    if state.get('cooldown_at', 0) and now >= state['cooldown_at']:
+        for color in colors:
+            skip_inactive(state, color, events)
+        state['cooldown_at'] = now + TURN_SECONDS if any(state['wait'].values()) else 0
+        return True
+    return False
+
+def next_turn(state, powers, colors, turn, events=None):
+    if events is None:
+        events = []
     if all(c in state['inactive'] for c in colors):
         state['deadline'] = 0
         return turn
+    powers['used'] = False
+    pw.end_star_roll(powers, colors[turn])
+    powers['super'].pop(colors[turn], None)
     for _ in range(len(colors)*2):
-        turn = pw.advance(powers, colors, turn)
-        if colors[turn] not in state['inactive']:
-            return turn
+        turn = (turn + 1) % len(colors)
+        color = colors[turn]
+        if color in state['inactive']:
+            skip_inactive(state, color, events)
+            continue
+        if color in powers['freeze']:
+            powers['freeze'].remove(color)
+            events.append(f'{color} skipped frozen turn')
+            continue
+        return turn
     return turn
 
 def expire(state, powers, pieces, colors, turn, now, roll):
@@ -31,7 +73,10 @@ def expire(state, powers, pieces, colors, turn, now, roll):
         events.append(f'{color}: no running token to penalize')
     if n >= 3 and color not in state['inactive']:
         state['inactive'].append(color)
-        events.append(f'{color} inactive; resume required')
-    turn = next_turn(state,powers,colors,turn)
-    state['deadline'] = 0 if all(c in state['inactive'] for c in colors) else now+TURN_SECONDS
+        state.setdefault('wait', {})[color] = RESUME_SKIPS
+        events.append(f'{color} inactive; must skip 3 turns before resume')
+    else:
+        events.append(f'{color} next turn limit: {duration(state,color)} seconds')
+    turn = next_turn(state,powers,colors,turn,events)
+    schedule(state,colors,turn,now)
     return turn,events
