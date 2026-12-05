@@ -31,3 +31,17 @@ if not DEBUG:
         raise RuntimeError('Set DJANGO_SECRET_KEY before running production')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+
+# Render production environment
+if os.environ.get('DATABASE_URL'):
+    import dj_database_url
+    DATABASES['default'] = dj_database_url.config(conn_max_age=0)
+if os.environ.get('RENDER_EXTERNAL_HOSTNAME'):
+    ALLOWED_HOSTS.append(os.environ['RENDER_EXTERNAL_HOSTNAME'])
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    REST_FRAMEWORK['DEFAULT_THROTTLE_CLASSES'] = ['rest_framework.throttling.AnonRateThrottle', 'rest_framework.throttling.UserRateThrottle']
+    REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = {'anon': '120/min', 'user': '240/min'}
+    STATIC_ROOT = BASE_DIR / 'staticfiles'
+    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
+    STATICFILES_DIRS = [BASE_DIR.parent / 'frontend' / 'dist' / 'assets'] if (BASE_DIR.parent / 'frontend' / 'dist' / 'assets').exists() else []

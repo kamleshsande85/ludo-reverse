@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {ArrowLeftRight,ArrowRight,Check,ChevronLeft,CircleHelp,Crown,Dices,Gamepad2,Globe2,Hash,LogOut,RotateCcw,Shield,Users,Volume2,VolumeX,Zap} from 'lucide-react';
 import Board from './Board.jsx';
 import {COLORS,PALETTE,applyMove,initialPieces,movableTokens} from './game.js';
-const API=import.meta.env.VITE_API_URL||'http://localhost:8000';
+const API=import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:8000');
 const SOCKET=import.meta.env.VITE_WS_URL||API.replace(/^http/,'ws');
 const names={red:'Ruby',green:'Emerald',yellow:'Gold',blue:'Sapphire'};
 const DEMO_NAMES=['You','Nova','Kai','Luna'];

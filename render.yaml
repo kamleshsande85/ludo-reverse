@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: ludo-reverse
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /healthz/
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "0"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ludo-reverse-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: ludo-reverse-cache
+          property: connectionString
+  - type: keyvalue
+    name: ludo-reverse-cache
+    plan: free
+    region: singapore
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+databases:
+  - name: ludo-reverse-db
+    plan: free
+    region: singapore
+    ipAllowList: []
