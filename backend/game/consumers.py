@@ -5,7 +5,7 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 from .models import GameRoom, RoomPlayer
-from .engine import COLORS, legal_moves, apply_move
+from .engine import COLORS, legal_moves, apply_move, star_bonus
 
 
 class GameConsumer(AsyncJsonWebsocketConsumer):
@@ -36,8 +36,9 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'is_host': secrets.compare_digest(room.creator_key, self.player_key), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
                 'legal_forward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
-                'legal_backward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode == 'reverse' else [],
-                'events': room.events[-8:][::-1]}
+                'legal_backward': legal_moves(room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
+                'rolls': {color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS},
+                'events': [x for x in room.events if not x.startswith('@roll:')][-8:][::-1]}
 
     async def broadcast_state(self, event):
         await self.send_json({'type': 'state', 'state': await self.snapshot()})
@@ -97,8 +98,9 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 room.dice = secrets.randbelow(6) + 1
                 room.direction = 'forward'
                 room.events.append(f'{player.name} rolled {room.dice}')
+                room.events.append(f'@roll:{player.color}:{room.dice}')
                 # A player may choose a reverse move even if forward has no legal moves.
-                directions = ('forward', 'backward') if room.mode == 'reverse' else ('forward',)
+                directions = ('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)
                 possible = any(legal_moves(room.pieces, player.color, room.dice, d) for d in directions)
                 if not possible:
                     room.events.append(f'{player.name} has no legal move')
@@ -112,9 +114,14 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 raise ValueError('Roll the dice first')
             token = data.get('token')
             direction = data.get('direction')
-            if direction not in (('forward', 'backward') if room.mode == 'reverse' else ('forward',)):
+            if direction not in (('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)):
                 raise ValueError('Direction unavailable in this mode')
             new_pieces, captured, finished = apply_move(room.pieces, player.color, token, room.dice, direction)
+            bonus = star_bonus(player.color, new_pieces[player.color][token], room.mode)
+            if bonus:
+                room.events.append(f'{player.name} activated ★{bonus}: +{bonus} steps')
+                # Boost stays on outer track, never captures, and cannot chain.
+                new_pieces[player.color][token] = min(51, new_pieces[player.color][token] + bonus)
             rolled = room.dice
             room.pieces = new_pieces
             room.direction = direction
@@ -123,7 +130,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             if finished:
                 room.winner = player.color
                 room.events.append(f'{player.name} wins!')
-            elif rolled != 6 and not captured:
+            elif rolled != 6 and not captured and not bonus:
                 room.turn = (room.turn + 1) % len(players)
             room.events = room.events[-30:]
             room.save(update_fields=['pieces', 'direction', 'dice', 'events', 'winner', 'turn'])

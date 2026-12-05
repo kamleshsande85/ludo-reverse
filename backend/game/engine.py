@@ -41,3 +41,8 @@ def apply_move(pieces, color, token, dice, direction):
                         updated[opponent][i] = -1
                         captured = True
     return updated, captured, all(position == 57 for position in updated[color])
+
+STAR_POWER = {8: 2, 21: 3, 34: 2, 47: 3}
+
+def star_bonus(color, position, mode):
+    return STAR_POWER.get((START[color] + position) % 52, 0) if mode == 'madness' and 0 <= position < 52 else 0

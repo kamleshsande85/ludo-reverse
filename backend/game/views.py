@@ -65,7 +65,7 @@ def create_room(request):
     except ValueError as exc:
         return Response({'detail': str(exc)}, status=400)
     mode = request.data.get('mode', 'reverse')
-    if mode not in ('classic', 'reverse'):
+    if mode not in ('classic', 'reverse', 'madness'):
         return Response({'detail': 'Unsupported game mode'}, status=400)
     key = secrets.token_urlsafe(32)
     for _ in range(10):

@@ -69,3 +69,6 @@ export function localPlayers(rawNames, count){
   return names.map((name,i)=>({id:i,color:colors[i],name,ready:true}));
 }
 export function nextLocalTurn(turn, count){return (turn+1)%count;}
+
+export const STAR_POWER={8:2,21:3,34:2,47:3};
+export function starBonus(color,position,mode){return mode==='madness'&&position>=0&&position<52?(STAR_POWER[(START[color]+position)%52]||0):0;}
