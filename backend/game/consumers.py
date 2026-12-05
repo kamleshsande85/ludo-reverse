@@ -40,7 +40,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 'legal_forward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
                 'legal_backward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'backward') if room.dice is not None and room.mode in ('reverse', 'madness') else [],
                 'rolls': {**{color: next((int(x[-1]) for x in reversed(room.events) if x.startswith(f'@roll:{color}:') and x[-1] in '123456'), None) for color in COLORS}, **room.last_rolls},
-                'events': [x for x in room.events if not x.startswith('@roll:')][-8:][::-1]}
+                'events': [x for x in room.events if not x.startswith('@roll:')][::-1]}
 
     async def broadcast_state(self, event):
         await self.send_json({'type': 'state', 'state': await self.snapshot()})
@@ -81,8 +81,8 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
         if kind in ('offer', 'answer'):
             if not isinstance(payload, dict) or payload.get('type') != kind or not isinstance(payload.get('sdp'), str) or len(payload['sdp']) > 20000:
                 return
-            # Audio-only: reject video/application sections.
-            if any(line.startswith('m=') and not line.startswith('m=audio ') for line in payload['sdp'].splitlines()):
+            # Allow audio and optional video, not arbitrary data channels.
+            if any(line.startswith('m=') and not line.startswith(('m=audio ', 'm=video ')) for line in payload['sdp'].splitlines()):
                 return
         if kind == 'ice' and (not isinstance(payload, dict) or len(json.dumps(payload)) > 3000):
             return
@@ -98,6 +98,17 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             return
         self.voice_times.append(now)
         await self.channel_layer.group_send(self.group, {'type': 'voice_signal', 'sender': color, 'target': target, 'kind': kind, 'payload': payload})
+        if kind in ('join','leave'):
+            await self.record_media('joined room call' if kind == 'join' else 'left room call')
+            await self.channel_layer.group_send(self.group, {'type': 'broadcast_state'})
+
+    @database_sync_to_async
+    def record_media(self, label):
+        with transaction.atomic():
+            room = GameRoom.objects.select_for_update().get(code=self.code)
+            player = RoomPlayer.objects.get(room=room,key=self.player_key)
+            room.events.append(f'{player.name} {label}')
+            room.save(update_fields=['events'])
 
     async def voice_signal(self, event):
         color = await self.voice_identity()
@@ -107,7 +118,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def mutate(self, data):
         kind = data.get('type')
-        if kind not in ('ready', 'start', 'roll', 'move', 'chat', 'power'):
+        if kind not in ('ready', 'start', 'roll', 'move', 'chat', 'power', 'media_activity'):
             raise ValueError('Unsupported action')
         with transaction.atomic():
             room = GameRoom.objects.select_for_update().get(code=self.code)
@@ -115,11 +126,18 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             players = list(room.players.order_by('id'))
             power_state = room.powers or pw.fresh()
             active = [p.color for p in players]
+            if kind == 'media_activity':
+                label = {'camera_on':'enabled camera','camera_off':'disabled camera','mic_on':'unmuted microphone','mic_off':'muted microphone'}.get(data.get('action'))
+                if not label:
+                    raise ValueError('Invalid media activity')
+                room.events.append(f'{player.name} {label}')
+                room.save(update_fields=['events'])
+                return
             if kind == 'chat':
                 message = data.get('message')
                 if not isinstance(message, str) or not 1 <= len(message.strip()) <= 160:
                     raise ValueError('Message must be 1-160 characters')
-                room.events = (room.events + [f'{player.name}: {message.strip()}'])[-30:]
+                room.events = (room.events + [f'{player.name}: {message.strip()}'])
                 room.save(update_fields=['events'])
                 return {'color': player.color, 'message': message.strip(), 'id': secrets.token_hex(8)}
             if kind == 'ready':
@@ -127,6 +145,8 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                     raise ValueError('Match has already started')
                 player.ready = bool(data.get('ready'))
                 player.save(update_fields=['ready'])
+                room.events.append(f'{player.name} is {"ready" if player.ready else "not ready"}')
+                room.save(update_fields=['events'])
                 return
             if kind == 'start':
                 if room.started or room.creator_key != player.key:
@@ -135,7 +155,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                     raise ValueError('At least two ready players required')
                 room.started = True
                 room.turn = 0
-                room.events = ['Match started']
+                room.events.append('Match started')
                 room.last_rolls = {}
                 room.powers = pw.fresh()
                 room.save(update_fields=['started', 'turn', 'events', 'last_rolls', 'powers'])
@@ -150,7 +170,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                     raise ValueError('Powers are only available in Madness mode')
                 room.dice = pw.activate(power_state, room.pieces, player.color, data.get('power'), data.get('token'), data.get('target'), data.get('target_index'), room.dice, active, secrets.choice)
                 room.powers = power_state
-                room.events = (room.events + [f"{player.name} used {data.get('power')}"])[-30:]
+                room.events = (room.events + [f"{player.name} used {data.get('power')}"])
                 room.save(update_fields=['dice','pieces','powers','events'])
                 return
             if kind == 'roll':
@@ -170,8 +190,8 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                         room.turn = pw.advance(power_state, active, room.turn)
                     room.dice = None
                 room.powers = power_state
-                room.events = room.events[-30:]
-                room.save(update_fields=['dice', 'direction', 'events', 'turn', 'last_rolls'])
+                room.events = room.events
+                room.save(update_fields=['dice', 'direction', 'events', 'turn', 'last_rolls', 'powers'])
                 return
             if room.dice is None:
                 raise ValueError('Roll the dice first')
@@ -179,6 +199,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             direction = data.get('direction')
             if direction not in (('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)):
                 raise ValueError('Direction unavailable in this mode')
+            previous = room.pieces
             new_pieces, captured, finished = pw.move(power_state, room.pieces, player.color, token, room.dice, direction)
             if room.mode == 'madness' and (captured or new_pieces[player.color][token] == 57):
                 reward = pw.award(power_state, player.color, secrets.choice)
@@ -194,12 +215,19 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             room.pieces = new_pieces
             room.direction = direction
             room.dice = None
-            room.events.append(f'{player.name} moved {direction}' + (' and captured a token' if captured else ''))
+            room.events.append(f'{player.name} token {token+1} moved {direction}: {previous[player.color][token]} → {new_pieces[player.color][token]} (dice {rolled})')
+            for other in active:
+                if other != player.color:
+                    for i, pos in enumerate(previous[other]):
+                        if pos >= 0 and new_pieces[other][i] == -1:
+                            room.events.append(f'{player.name} captured {other} token {i+1}')
+            if new_pieces[player.color][token] == 57:
+                room.events.append(f'{player.name} token {token+1} reached goal')
             if finished:
                 room.winner = player.color
                 room.events.append(f'{player.name} wins!')
             elif rolled != 6 and not captured and not bonus:
                 room.turn = pw.advance(power_state, active, room.turn)
             room.powers = power_state
-            room.events = room.events[-30:]
+            room.events = room.events
             room.save(update_fields=['powers', 'pieces', 'direction', 'dice', 'events', 'winner', 'turn'])
