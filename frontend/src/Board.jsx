@@ -1,3 +1,4 @@
+import ExpandedBoard from './ExpandedBoard.jsx';
 import React,{useRef,useEffect} from 'react';
 import {POWERS} from './powers.js';
 import {COLORS,HOME_LANES,PALETTE,SAFE,START,TRACK,YARDS,tokenCell,STAR_POWER} from './game';
@@ -7,7 +8,7 @@ const trackSquares=new Map(TRACK.map(([r,c],i)=>[key(r,c),i]));
 const laneSquares=new Map(Object.entries(HOME_LANES).flatMap(([color,cells])=>cells.map(([r,c])=>[key(r,c),color])));
 const yardSquares=new Map(Object.entries(YARDS).flatMap(([color,cells])=>cells.map(([r,c])=>[key(r,c),color])));
 const quadrant=(r,c)=>r<6&&c<6?'red':r<6&&c>8?'green':r>8&&c>8?'yellow':r>8&&c<6?'blue':null;
-export default function Board({pieces,players=[],activeColor='red',legal=[],onToken=()=>{},rolls={},rollVersions={},rollingColor=null,bubbles={},powers={},onPower=()=>{},canPower=false,mode='reverse',onRoll=()=>{},canRoll=false}){
+function ClassicBoard({pieces,players=[],activeColor='red',legal=[],onToken=()=>{},rolls={},rollVersions={},rollingColor=null,bubbles={},powers={},onPower=()=>{},canPower=false,mode='reverse',onRoll=()=>{},canRoll=false}){
   const hold=useRef(null),held=useRef(false),origin=useRef(null);
   function cancelHold(){clearTimeout(hold.current);hold.current=null;}
   useEffect(()=>()=>clearTimeout(hold.current),[]);
@@ -33,3 +34,5 @@ export default function Board({pieces,players=[],activeColor='red',legal=[],onTo
     })}
   </div>;
 }
+
+export default function Board(props){return props.players?.length>4?<ExpandedBoard {...props}/>:<ClassicBoard {...props}/>;}

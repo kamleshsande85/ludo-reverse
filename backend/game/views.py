@@ -67,11 +67,14 @@ def create_room(request):
     mode = request.data.get('mode', 'reverse')
     if mode not in ('classic', 'reverse', 'madness'):
         return Response({'detail': 'Unsupported game mode'}, status=400)
+    capacity = request.data.get('capacity', 4)
+    if type(capacity) is not int or not 2 <= capacity <= len(COLORS):
+        return Response({'detail': 'Choose 2–12 players'}, status=400)
     key = secrets.token_urlsafe(32)
     for _ in range(10):
         try:
             with transaction.atomic():
-                room = GameRoom.objects.create(code=new_code(), mode=mode, creator_key=key, events=[f'{name} created room'])
+                room = GameRoom.objects.create(code=new_code(), mode=mode, capacity=capacity, creator_key=key, events=[f'{name} created room'])
                 RoomPlayer.objects.create(room=room, name=name, color=COLORS[0], key=key, user=authenticated_user(request))
             return Response({'code': room.code, 'player_key': key}, status=201)
         except IntegrityError:
@@ -100,7 +103,7 @@ def join_room(request, code):
         if room.started:
             return Response({'detail': 'Match has already started. Rejoin using your saved seat or sign in with the account used to join.'}, status=409)
         used = set(room.players.values_list('color', flat=True))
-        available = next((c for c in COLORS if c not in used), None)
+        available = next((c for c in COLORS[:room.capacity] if c not in used), None)
         if available is None:
             return Response({'detail': 'Room is full'}, status=409)
         key = secrets.token_urlsafe(32)

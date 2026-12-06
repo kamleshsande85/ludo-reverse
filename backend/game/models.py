@@ -3,12 +3,13 @@ from django.db import models
 from django.utils import timezone
 
 
-def initial_pieces():
-    return {color: [-1] * 4 for color in ('red', 'green', 'yellow', 'blue')}
+def initial_pieces(colors=None):
+    return {color: [-1] * 4 for color in (colors or ('red', 'green', 'yellow', 'blue'))}
 
 
 class GameRoom(models.Model):
     code = models.CharField(max_length=6, unique=True, db_index=True)
+    capacity = models.PositiveSmallIntegerField(default=4)
     mode = models.CharField(max_length=16, default='reverse')
     created_at = models.DateTimeField(auto_now_add=True)
     started = models.BooleanField(default=False)

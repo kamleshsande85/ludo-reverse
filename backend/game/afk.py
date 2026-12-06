@@ -1,5 +1,6 @@
 """Server-authoritative Madness deadlines, progressive penalties and resume lock."""
 from . import powers as pw
+from .engine import geometry
 TURN_SECONDS = 18
 MISS_LIMIT = 6
 RESUME_SKIPS = 3
@@ -63,7 +64,7 @@ def expire(state, powers, pieces, colors, turn, now, roll):
     pw.end_star_roll(powers, color)
     n = state['misses'].get(color, 0) + 1
     state['misses'][color] = n
-    running = [(pos, -i) for i,pos in enumerate(pieces[color]) if 0 <= pos < 57]
+    running = [(pos, -i) for i,pos in enumerate(pieces[color]) if 0 <= pos < geometry(pieces)[0]+5]
     events = [f'{color} timed out ({n}/{MISS_LIMIT})']
     if running:
         pos, neg = max(running)

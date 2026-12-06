@@ -1,6 +1,6 @@
 """Madness inventory: deterministic validation; random rewards supplied by server."""
 from copy import deepcopy
-from .engine import COLORS, START, SAFE, can_move, apply_move
+from .engine import COLORS, START, SAFE, can_move, apply_move, geometry
 POWER_NAMES = ('shield','super','freeze','swap','reroll','bomb','mystery','ghost')
 
 def fresh():
@@ -14,8 +14,8 @@ def award(state, color, choose):
     bag.append(power)
     return power
 
-def square(color, p):
-    return (START[color] + p) % 52
+def square(color, p, starts=START, length=52):
+    return (starts[color] + p) % length
 
 def protected(state, color, index):
     return state['guards'].get(f'{color}:{index}', 0) > 0
@@ -44,48 +44,50 @@ def end_star_roll(state, color):
 def steps_for(state, color, index, dice):
     return dice * (2 if state['super'].get(color) == index else 1) + state.get('star_active', {}).get(color, 0)
 
-def can_power_move(state, color, index, progress, dice, direction):
+def can_power_move(state, color, index, progress, dice, direction, length=52):
     if type(dice) is not int or not 1 <= dice <= 6:
         return False
     if progress == -1:
         return direction == 'forward' and dice == 6 and state['super'].get(color) != index
-    if not 0 <= progress < 57:
+    if not 0 <= progress < length+5:
         return False
     steps = steps_for(state, color, index, dice)
-    return (direction == 'forward' and progress + steps <= 57 or
-            direction == 'backward' and progress < 52 and progress - steps >= 0)
+    return (direction == 'forward' and progress + steps <= length+5 or
+            direction == 'backward' and progress < length and progress - steps >= 0)
 
 def move(state, pieces, color, index, dice, direction):
     if type(index) is not int or index not in range(4):
         raise ValueError('Invalid token')
+    length, starts, safe, _ = geometry(pieces)
     boosted = state['super'].get(color) == index
     steps = steps_for(state, color, index, dice)
     p = pieces[color][index]
-    if not can_power_move(state, color, index, p, dice, direction):
+    if not can_power_move(state, color, index, p, dice, direction, length):
         raise ValueError('Illegal move')
     next_p = 0 if p == -1 else p + (steps if direction == 'forward' else -steps)
     updated = deepcopy(pieces)
     updated[color][index] = next_p
     captured = False
-    if next_p < 52 and square(color, next_p) not in SAFE:
-        for other in COLORS:
+    if next_p < length and square(color, next_p, starts, length) not in safe:
+        for other in pieces:
             if other != color:
                 for j, pos in enumerate(updated[other]):
-                    if 0 <= pos < 52 and square(other, pos) == square(color, next_p):
+                    if 0 <= pos < length and square(other, pos, starts, length) == square(color, next_p, starts, length):
                         captured = hit(state, updated, other, j) or captured
     if boosted:
         state['super'].pop(color, None)
-    return updated, captured, all(p == 57 for p in updated[color])
+    return updated, captured, all(p == length+5 for p in updated[color])
 
 def legal(state, pieces, color, dice, direction):
-    return [i for i,p in enumerate(pieces[color]) if can_power_move(state,color,i,p,dice,direction)]
+    return [i for i,p in enumerate(pieces[color]) if can_power_move(state,color,i,p,dice,direction,geometry(pieces)[0])]
 
 def activate(state, pieces, color, power, index, target, target_index, dice, active, choose):
+    length, starts, safe, _ = geometry(pieces)
     if state['used']:
         raise ValueError('One power per roll cycle')
     if power not in state['inventory'][color]:
         raise ValueError('Power not owned')
-    if type(index) is not int or index not in range(4) or pieces[color][index] == 57:
+    if type(index) is not int or index not in range(4) or pieces[color][index] == length+5:
         raise ValueError('Choose an unfinished token')
     p = pieces[color][index]
     if power in ('shield','ghost'):
@@ -94,7 +96,7 @@ def activate(state, pieces, color, power, index, target, target_index, dice, act
             raise ValueError('Token already protected')
         state['guards'][key] = 1 if power == 'shield' else 2
     elif power == 'super':
-        if dice is not None or not 0 <= p < 57 or color in state['super']:
+        if dice is not None or not 0 <= p < length+5 or color in state['super']:
             raise ValueError('Use Super Move on a running token before rolling')
         state['super'][color] = index
     elif power == 'reroll':
@@ -114,17 +116,17 @@ def activate(state, pieces, color, power, index, target, target_index, dice, act
         if target not in active or target == color or type(target_index) is not int or target_index not in range(4):
             raise ValueError('Select an opponent token')
         q = pieces[target][target_index]
-        if not (0 <= p < 52 and 0 <= q < 52):
+        if not (0 <= p < length and 0 <= q < length):
             raise ValueError('Both tokens must be on the outer track')
-        s, t = square(color,p), square(target,q)
-        if t in SAFE or protected(state,target,target_index):
+        s, t = square(color,p,starts,length), square(target,q,starts,length)
+        if t in safe or protected(state,target,target_index):
             raise ValueError('Opponent is protected')
         if power == 'swap':
-            if s in SAFE:
+            if s in safe:
                 raise ValueError('Cannot swap from a safe square')
-            pieces[color][index], pieces[target][target_index] = (t-START[color])%52, (s-START[target])%52
+            pieces[color][index], pieces[target][target_index] = (t-starts[color])%length, (s-starts[target])%length
         else:
-            if min((s-t)%52,(t-s)%52) > 6:
+            if min((s-t)%length,(t-s)%length) > 6:
                 raise ValueError('Bomb range is six squares')
             hit(state,pieces,target,target_index)
     elif power == 'mystery':

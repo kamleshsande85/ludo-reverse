@@ -7,7 +7,7 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 from .models import GameRoom, RoomPlayer
-from .engine import COLORS, legal_moves, apply_move, star_bonus
+from .engine import COLORS, legal_moves, apply_move, star_bonus, geometry
 from . import powers as pw
 from . import afk, series
 from .models import initial_pieces
@@ -82,7 +82,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
         room = GameRoom.objects.get(code=self.code)
         power_state = room.powers or pw.fresh()
         s = series.ensure(room, list(room.players.order_by('id').values_list('color',flat=True)))
-        return {'series': s, 'afk': room.afk or afk.fresh(), 'server_now': time.time(), 'powers': power_state, 'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
+        return {'capacity': room.capacity, 'series': s, 'afk': room.afk or afk.fresh(), 'server_now': time.time(), 'powers': power_state, 'players': [{'name': p.name, 'color': p.color, 'ready': p.ready} for p in room.players.order_by('id')],
                 'self_color': next((p.color for p in room.players.all() if secrets.compare_digest(p.key, self.player_key)), None), 'is_host': secrets.compare_digest(room.creator_key, self.player_key), 'mode': room.mode, 'started': room.started, 'turn': room.turn, 'dice': room.dice,
                 'direction': room.direction, 'pieces': room.pieces, 'winner': room.winner or None,
                 'legal_forward': pw.legal(power_state, room.pieces, room.players.order_by('id')[room.turn].color, room.dice, 'forward') if room.dice is not None else [],
@@ -191,7 +191,7 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 if room.creator_key != player.key or not all(c in s['ready'] for c in active):
                     raise ValueError('Host can start when everyone is ready')
                 series.reset(s, active)
-                room.pieces = initial_pieces()
+                room.pieces = initial_pieces(active if len(active)>4 else None)
                 room.winner = ''
                 room.turn = (s['round']-1) % len(players)
                 room.dice = None
@@ -230,13 +230,14 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
                 if len(players) < 2 or not all(p.ready for p in players):
                     raise ValueError('At least two ready players required')
                 room.series = series.fresh(active)
+                room.pieces = initial_pieces(active if len(active)>4 else None)
                 room.started = True
                 room.turn = 0
                 room.events.append('Match started')
                 room.last_rolls = {}
                 room.powers = pw.fresh()
                 room.afk = afk.fresh(time.time()) if room.mode == 'madness' else afk.fresh()
-                room.save(update_fields=['started', 'turn', 'events', 'last_rolls', 'powers', 'afk', 'series'])
+                room.save(update_fields=['started', 'turn', 'events', 'last_rolls', 'powers', 'afk', 'series', 'pieces'])
                 return
             if not room.started or room.winner:
                 raise ValueError('Match is not active')
@@ -309,15 +310,16 @@ class GameConsumer(AsyncJsonWebsocketConsumer):
             if direction not in (('forward', 'backward') if room.mode in ('reverse', 'madness') else ('forward',)):
                 raise ValueError('Direction unavailable in this mode')
             previous = room.pieces
+            finish_at = geometry(previous)[0]+5
             effective = pw.steps_for(power_state, player.color, token, room.dice) if type(token) is int else room.dice
             new_pieces, captured, finished = pw.move(power_state, room.pieces, player.color, token, room.dice, direction)
-            if room.mode == 'madness' and (captured or new_pieces[player.color][token] == 57):
+            if room.mode == 'madness' and (captured or new_pieces[player.color][token] == finish_at):
                 reward = pw.award(power_state, player.color, secrets.choice)
                 if reward:
                     room.events.append(f'{player.name} earned {reward}!')
             power_state['used'] = False
             pw.end_star_roll(power_state, player.color)
-            bonus = star_bonus(player.color, new_pieces[player.color][token], room.mode)
+            bonus = star_bonus(player.color, new_pieces[player.color][token], room.mode, new_pieces)
             if bonus:
                 pw.queue_star(power_state, player.color, bonus)
                 room.events.append(f'{player.name} earned ★{bonus}: +{bonus} on next roll')
