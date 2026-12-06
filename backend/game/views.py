@@ -90,8 +90,15 @@ def join_room(request, code):
         room = GameRoom.objects.select_for_update().filter(code=code.upper()).first()
         if room is None:
             return Response({'detail': 'Room does not exist'}, status=404)
+        user = authenticated_user(request)
+        if user:
+            seats = list(room.players.filter(user=user)[:2])
+            if len(seats) == 1:
+                return Response({'code': room.code, 'player_key': seats[0].key, 'rejoined': True})
+            if len(seats) > 1:
+                return Response({'detail': 'Multiple seats linked to this account; use your original saved browser seat.'}, status=409)
         if room.started:
-            return Response({'detail': 'Match has already started'}, status=409)
+            return Response({'detail': 'Match has already started. Rejoin using your saved seat or sign in with the account used to join.'}, status=409)
         used = set(room.players.values_list('color', flat=True))
         available = next((c for c in COLORS if c not in used), None)
         if available is None:
