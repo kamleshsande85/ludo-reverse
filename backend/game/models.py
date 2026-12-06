@@ -22,6 +22,7 @@ class GameRoom(models.Model):
     last_rolls = models.JSONField(default=dict)
     powers = models.JSONField(default=dict)
     afk = models.JSONField(default=dict)
+    series = models.JSONField(default=dict)
     creator_key = models.CharField(max_length=64)
 
     def save(self, *args, **kwargs):
