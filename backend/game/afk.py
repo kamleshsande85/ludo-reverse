@@ -1,7 +1,7 @@
 """Server-authoritative Madness deadlines, progressive penalties and resume lock."""
 from . import powers as pw
-TURN_SECONDS = 15
-MISS_LIMIT = 5
+TURN_SECONDS = 18
+MISS_LIMIT = 6
 RESUME_SKIPS = 3
 
 def fresh(now=0):
